@@ -37,7 +37,7 @@ const FEATURE = {
 };
 
 const UNAVAILABLE = ['unavailable', 'unknown'];
-const CARD_VERSION = '2.0.4';
+const CARD_VERSION = '2.0.5';
 
 // ═════════════════════════════════════════════════════════════════
 //  TIMER CARD
@@ -232,6 +232,28 @@ class CountdownTimerCard extends LitElement {
       .catch((err) => console.error('timer card:', err));
   }
 
+  // Remove the row immediately, then let the service catch up. Waiting for
+  // the websocket event makes the X feel laggy on slower devices.
+  _removeListTimer(entityId, timerId, service) {
+    const current = this._listTimers[entityId] || [];
+    this._listTimers = {
+      ...this._listTimers,
+      [entityId]: current.filter((timer) => timer.timer_id !== timerId),
+    };
+    this._hass
+      .callService('timer_list', service, { timer_id: timerId }, { entity_id: entityId })
+      .catch((err) => {
+        console.error('timer card:', err);
+        const now = this._listTimers[entityId] || [];
+        this._listTimers = {
+          ...this._listTimers,
+          [entityId]: now.some((timer) => timer.timer_id === timerId)
+            ? now
+            : [...now, ...current.filter((timer) => timer.timer_id === timerId)],
+        };
+      });
+  }
+
   // ── Form ──────────────────────────────────────────────────────
   _resetForm() {
     this._formName = '';
@@ -408,7 +430,7 @@ class CountdownTimerCard extends LitElement {
         ${finished
           ? (canRemove ? html`
               <button class="tbtn remove" title="Remove"
-                      @click=${() => this._callList('remove_timer', listState.entity_id, timer.timer_id)}>
+                      @click=${() => this._removeListTimer(listState.entity_id, timer.timer_id, 'remove_timer')}>
                 <ha-icon icon="mdi:close"></ha-icon>
               </button>
             ` : nothing)
@@ -422,7 +444,7 @@ class CountdownTimerCard extends LitElement {
               ` : nothing}
               ${canCancel ? html`
                 <button class="tbtn reset" title="Cancel"
-                        @click=${() => this._callList('cancel_timer', listState.entity_id, timer.timer_id)}>
+                        @click=${() => this._removeListTimer(listState.entity_id, timer.timer_id, 'cancel_timer')}>
                   <ha-icon icon="mdi:close"></ha-icon>
                 </button>
               ` : nothing}
