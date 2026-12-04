@@ -38,7 +38,7 @@ const FEATURE = {
 };
 
 const UNAVAILABLE = ['unavailable', 'unknown'];
-const CARD_VERSION = '2.0.7';
+const CARD_VERSION = '2.0.8';
 
 // ═════════════════════════════════════════════════════════════════
 //  TIMER CARD
@@ -49,6 +49,7 @@ class CountdownTimerCard extends LitElement {
     return {
       config: {},
       _localTimers: { state: true },
+      _dismissedTimers: { state: true },
       _listTimers: { state: true },
       _listErrors: { state: true },
       _tick: { state: true },
@@ -62,6 +63,7 @@ class CountdownTimerCard extends LitElement {
     super();
     this._localSeq = 0;
     this._localTimers = this._loadLocalTimers();
+    this._dismissedTimers = new Map();
     this._listTimers = {};
     this._listErrors = {};
     this._subscriptions = [];
@@ -89,8 +91,28 @@ class CountdownTimerCard extends LitElement {
 
   set hass(h) {
     this._hass = h;
+    this._undismissActiveTimers();
     this._syncServiceEvents();
     this._syncListSubscriptions();
+  }
+
+  _undismissActiveTimers() {
+    if (!this._dismissedTimers.size) return;
+    let changed = false;
+    this._dismissedTimers.forEach((dismissedState, id) => {
+      const state = this._hass?.states?.[id];
+      if (!state) return;
+      const active = state.state === 'active' || state.state === 'paused';
+      const dismissedActive = dismissedState === 'active' || dismissedState === 'paused';
+      if (active && !dismissedActive) {
+        this._dismissedTimers.delete(id);
+        changed = true;
+      } else if (!active && dismissedActive) {
+        this._dismissedTimers.set(id, 'idle');
+        changed = true;
+      }
+    });
+    if (changed) this._dismissedTimers = new Map(this._dismissedTimers);
   }
 
   // ── Timer list subscriptions ──────────────────────────────────
@@ -330,7 +352,8 @@ class CountdownTimerCard extends LitElement {
   _timerEntities() {
     const states = this._hass?.states || {};
     return Object.keys(states)
-      .filter((id) => id.startsWith('timer.') && !UNAVAILABLE.includes(states[id].state))
+      .filter((id) => id.startsWith('timer.') && !UNAVAILABLE.includes(states[id].state)
+        && !this._dismissedTimers.has(id))
       .sort((a, b) => this._stateName(states[a]).localeCompare(this._stateName(states[b])))
       .map((id) => states[id]);
   }
@@ -445,16 +468,6 @@ class CountdownTimerCard extends LitElement {
     }));
   }
 
-  _resetLocal(id) {
-    this._updateLocal(id, (timer) => ({
-      ...timer,
-      status: 'stopped',
-      remaining: timer.duration,
-      startedAt: null,
-      pausedRemaining: null,
-    }));
-  }
-
   _removeLocalTimer(id) {
     this._localTimers = this._localTimers.filter((timer) => timer.id !== id);
     this._saveLocalTimers();
@@ -491,10 +504,6 @@ class CountdownTimerCard extends LitElement {
       color,
       actions: html`
         ${finished ? html`
-          <button class="tbtn reset" title="Reset"
-                  @click=${() => this._resetLocal(timer.id)}>
-            <ha-icon icon="mdi:restart"></ha-icon>
-          </button>
           <button class="tbtn remove" title="Remove"
                   @click=${() => this._removeLocalTimer(timer.id)}>
             <ha-icon icon="mdi:close"></ha-icon>
@@ -504,18 +513,18 @@ class CountdownTimerCard extends LitElement {
                   @click=${() => this._pauseLocal(timer.id)}>
             <ha-icon icon="mdi:pause"></ha-icon>
           </button>
-          <button class="tbtn reset" title="Reset"
-                  @click=${() => this._resetLocal(timer.id)}>
-            <ha-icon icon="mdi:restart"></ha-icon>
+          <button class="tbtn remove" title="Remove"
+                  @click=${() => this._removeLocalTimer(timer.id)}>
+            <ha-icon icon="mdi:close"></ha-icon>
           </button>
         ` : paused ? html`
           <button class="tbtn play" title="Resume"
                   @click=${() => this._startLocal(timer.id)} style="color:${color}">
             <ha-icon icon="mdi:play"></ha-icon>
           </button>
-          <button class="tbtn reset" title="Reset"
-                  @click=${() => this._resetLocal(timer.id)}>
-            <ha-icon icon="mdi:restart"></ha-icon>
+          <button class="tbtn remove" title="Remove"
+                  @click=${() => this._removeLocalTimer(timer.id)}>
+            <ha-icon icon="mdi:close"></ha-icon>
           </button>
         ` : html`
           <button class="tbtn play" title="Start"
@@ -538,6 +547,12 @@ class CountdownTimerCard extends LitElement {
     this._hass
       .callService('timer', service, {}, { entity_id: entityId })
       .catch((err) => console.error('timer card:', err));
+  }
+
+  _dismissTimer(entityId) {
+    const state = this._hass?.states?.[entityId]?.state;
+    this._dismissedTimers = new Map(this._dismissedTimers).set(entityId, state);
+    this._callTimer('cancel', entityId);
   }
 
   _callList(service, entityId, timerId) {
@@ -710,8 +725,8 @@ class CountdownTimerCard extends LitElement {
             <ha-icon icon="mdi:play"></ha-icon>
           </button>
         `}
-        <button class="tbtn reset" @click=${() => this._callTimer('cancel', state.entity_id)} title="Reset">
-          <ha-icon icon="mdi:restart"></ha-icon>
+        <button class="tbtn remove" @click=${() => this._dismissTimer(state.entity_id)} title="Remove">
+          <ha-icon icon="mdi:close"></ha-icon>
         </button>
       `,
       onAddTime: active || paused
@@ -770,7 +785,7 @@ class CountdownTimerCard extends LitElement {
                 </button>
               ` : nothing}
               ${canCancel ? html`
-                <button class="tbtn reset" title="Cancel"
+                <button class="tbtn remove" title="Cancel"
                         @click=${() => this._removeListTimer(listState.entity_id, timer.timer_id, 'cancel_timer')}>
                   <ha-icon icon="mdi:close"></ha-icon>
                 </button>
