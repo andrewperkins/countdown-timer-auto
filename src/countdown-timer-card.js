@@ -37,7 +37,7 @@ const FEATURE = {
 };
 
 const UNAVAILABLE = ['unavailable', 'unknown'];
-const CARD_VERSION = '2.0.3';
+const CARD_VERSION = '2.0.4';
 
 // ═════════════════════════════════════════════════════════════════
 //  TIMER CARD
@@ -53,6 +53,7 @@ class CountdownTimerCard extends LitElement {
       _showForm: { state: true },
       _formName: { state: true },
       _formList: { state: true },
+      _addTarget: { state: true },
     };
   }
 
@@ -235,6 +236,7 @@ class CountdownTimerCard extends LitElement {
   _resetForm() {
     this._formName = '';
     this._formList = '';
+    this._addTarget = null;
   }
 
   _openNew() {
@@ -243,8 +245,14 @@ class CountdownTimerCard extends LitElement {
     this._showForm = true;
   }
 
+  _openAddTime(target) {
+    this._resetForm();
+    this._addTarget = target;
+    this._showForm = true;
+  }
+
   _createTimer(seconds) {
-    if (!seconds || !this._formList) return;
+    if (!seconds || !this._formList || this._addTarget) return;
     const duration = {
       hours: Math.floor(seconds / 3600),
       minutes: Math.floor((seconds % 3600) / 60),
@@ -258,6 +266,26 @@ class CountdownTimerCard extends LitElement {
         { entity_id: this._formList }
       )
       .catch((err) => console.error('timer card:', err));
+    this._showForm = false;
+  }
+
+  _addTime(seconds) {
+    const target = this._addTarget;
+    if (!seconds || !target) return;
+    const duration = {
+      hours: Math.floor(seconds / 3600),
+      minutes: Math.floor((seconds % 3600) / 60),
+      seconds: seconds % 60,
+    };
+    const call = target.kind === 'timer'
+      ? this._hass.callService('timer', 'change', { duration }, { entity_id: target.entityId })
+      : this._hass.callService(
+          'timer_list',
+          'add_time',
+          { timer_id: target.timerId, duration },
+          { entity_id: target.entityId }
+        );
+    call.catch((err) => console.error('timer card:', err));
     this._showForm = false;
   }
 
@@ -350,6 +378,9 @@ class CountdownTimerCard extends LitElement {
           <ha-icon icon="mdi:restart"></ha-icon>
         </button>
       `,
+      onAddTime: active || paused
+        ? () => this._openAddTime({ kind: 'timer', entityId: state.entity_id, name })
+        : null,
     });
   }
 
@@ -397,10 +428,18 @@ class CountdownTimerCard extends LitElement {
               ` : nothing}
             `}
       `,
+      onAddTime: timer.status === 'active' || paused
+        ? () => this._openAddTime({
+            kind: 'list',
+            entityId: listState.entity_id,
+            timerId: timer.timer_id,
+            name,
+          })
+        : null,
     });
   }
 
-  _renderRow({ name, paused, finished, rem, pct, color, actions }) {
+  _renderRow({ name, paused, finished, rem, pct, color, actions, onAddTime }) {
     return html`
       <div class="timer-row ${finished ? 'finished' : ''}" style="--tc:${color}">
         <div class="timer-progress" style="width:${pct}%; background:${color}${finished ? '' : '33'}"></div>
@@ -414,13 +453,50 @@ class CountdownTimerCard extends LitElement {
               finished ? 'Done!' : formatSeconds(rem)
             }</div>
           </div>
-          <div class="timer-actions">${actions}</div>
+          <div class="timer-actions">
+            ${onAddTime ? html`
+              <button class="tbtn add" title="Add time" @click=${onAddTime}>
+                <ha-icon icon="mdi:plus"></ha-icon>
+              </button>
+            ` : nothing}
+            ${actions}
+          </div>
         </div>
       </div>
     `;
   }
 
   _renderForm() {
+    return this._addTarget ? this._renderAddTimeForm() : this._renderNewTimerForm();
+  }
+
+  _renderAddTimeForm() {
+    const target = this._addTarget;
+
+    return html`
+      <div class="fh">
+        <button class="ib" @click=${this._closeForm}>✕</button>
+        <span class="ftit">Add Time</span>
+        <span></span>
+      </div>
+
+      <div class="fl">Timer</div>
+      <div class="inp-row">
+        <span class="ni target">${target.name}</span>
+      </div>
+
+      <div class="fl">Add</div>
+      <div class="quick-grid">
+        ${QUICK_DURATIONS.map((preset) => html`
+          <button class="quick-btn" @click=${() => this._addTime(preset.seconds)}>
+            ${preset.label}
+          </button>
+        `)}
+      </div>
+    `;
+  }
+
+  _renderNewTimerForm() {
     const lists = this._creatableLists();
 
     return html`
@@ -551,6 +627,8 @@ class CountdownTimerCard extends LitElement {
       .tbtn:disabled { opacity: .35; cursor: default; }
       .tbtn.play { background: rgba(0,0,0,.08); }
       .tbtn.play:hover { background: rgba(0,0,0,.15); }
+      .tbtn.add { color: var(--a); }
+      .tbtn.add:hover { background: rgba(25,118,210,.12); }
       .tbtn.remove:hover { background: #FFEBEE; color: #C62828; }
 
       /* Overlay + Dialog */
@@ -593,6 +671,7 @@ class CountdownTimerCard extends LitElement {
       }
       select.ni { appearance: auto; }
       .ni::placeholder { color: var(--t2); }
+      .target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
       /* Quick durations */
       .quick-grid {
