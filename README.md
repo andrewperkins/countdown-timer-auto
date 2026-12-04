@@ -1,6 +1,6 @@
 # Countdown Card & Timer for Home Assistant
 
-[![Available in HACS](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://hacs.xyz/)
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/)
 
 A clean, native-looking countdown card for Home Assistant. Track birthdays, holidays, vacations, and any important dates right on your dashboard. Now also includes a **Timer Card** that auto-discovers all your timers and timer lists, plus a **Waze Travel Time** integration.
 
