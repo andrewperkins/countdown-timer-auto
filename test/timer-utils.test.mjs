@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseDuration,
+  durationToSeconds,
   formatSeconds,
   timerEntityRemaining,
   timerListVisible,
@@ -13,6 +14,15 @@ test('parseDuration accepts HA time strings and numbers', () => {
   assert.equal(parseDuration('05:00'), 300);
   assert.equal(parseDuration(42), 42);
   assert.equal(parseDuration(undefined), 0);
+});
+
+test('durationToSeconds understands service call duration shapes', () => {
+  assert.equal(durationToSeconds(90), 90);
+  assert.equal(durationToSeconds('0:01:30'), 90);
+  assert.equal(durationToSeconds({ minutes: 5 }), 300);
+  assert.equal(durationToSeconds({ hours: 1, minutes: 2, seconds: 3 }), 3723);
+  assert.equal(durationToSeconds({ days: 1 }), 86400);
+  assert.equal(durationToSeconds(null), 0);
 });
 
 test('formatSeconds rounds up and keeps minutes visible', () => {

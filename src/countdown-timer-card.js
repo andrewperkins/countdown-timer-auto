@@ -1,6 +1,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import {
   parseDuration,
+  durationToSeconds,
   formatSeconds,
   timerEntityRemaining,
   timerListRemaining,
@@ -37,7 +38,7 @@ const FEATURE = {
 };
 
 const UNAVAILABLE = ['unavailable', 'unknown'];
-const CARD_VERSION = '2.0.5';
+const CARD_VERSION = '2.0.6';
 
 // ═════════════════════════════════════════════════════════════════
 //  TIMER CARD
@@ -64,6 +65,10 @@ class CountdownTimerCard extends LitElement {
     this._subscriptions = [];
     this._subscribedLists = null;
     this._retryHandle = null;
+    this._pendingCreates = [];
+    this._pendingSeq = 0;
+    this._serviceSub = null;
+    this._listStateSigs = {};
     this._showForm = false;
     this._resetForm();
   }
@@ -82,21 +87,35 @@ class CountdownTimerCard extends LitElement {
 
   set hass(h) {
     this._hass = h;
+    this._syncServiceEvents();
     this._syncListSubscriptions();
   }
 
   // ── Timer list subscriptions ──────────────────────────────────
   // timer_list timers are not entity attributes, so each list is subscribed
   // to over the websocket. The subscription set is refreshed as entities come
-  // and go.
+  // and go, and a state-count change triggers a fresh list so providers that
+  // only write entity state still update the card.
   _syncListSubscriptions() {
     if (!this._hass?.connection) return;
     const states = this._hass.states || {};
     const ids = Object.keys(states)
       .filter((id) => id.startsWith('timer_list.') && !UNAVAILABLE.includes(states[id].state))
       .sort();
+
+    const changed = [];
+    ids.forEach((id) => {
+      const sig = states[id].state;
+      const previous = this._listStateSigs[id];
+      this._listStateSigs[id] = sig;
+      if (previous !== undefined && previous !== sig) changed.push(id);
+    });
+
     const key = ids.join('|');
-    if (key === this._subscribedLists) return;
+    if (key === this._subscribedLists) {
+      this._fetchChangedLists(changed);
+      return;
+    }
     this._subscribedLists = key;
 
     this._unsubscribeLists();
@@ -105,12 +124,7 @@ class CountdownTimerCard extends LitElement {
     ids.forEach((entityId) => {
       const sub = this._hass.connection
         .subscribeMessage(
-          (message) => {
-            this._listTimers = {
-              ...this._listTimers,
-              [entityId]: applyTimerListMessage(this._listTimers[entityId] || [], message),
-            };
-          },
+          (message) => this._handleListMessage(entityId, message),
           { type: 'timer_list/item/subscribe', entity_id: entityId }
         )
         .then((unsub) => {
@@ -123,6 +137,116 @@ class CountdownTimerCard extends LitElement {
         });
       this._subscriptions.push(sub);
     });
+    this._fetchChangedLists(changed);
+  }
+
+  _handleListMessage(entityId, message) {
+    if (message.type === 'change' && message.event_type === 'created' && message.timer) {
+      this._settlePendingCreate(entityId, message.timer);
+    }
+    this._listTimers = {
+      ...this._listTimers,
+      [entityId]: applyTimerListMessage(this._listTimers[entityId] || [], message),
+    };
+  }
+
+  _fetchChangedLists(ids) {
+    ids.forEach((entityId) => {
+      // A pending optimistic timer already covers the change; let the
+      // CREATED event settle it instead of overwriting the row.
+      if (this._pendingCreates.some((pending) => pending.entityId === entityId)) return;
+      this._hass
+        .callWS({ type: 'timer_list/item/list', entity_id: entityId })
+        .then((result) => {
+          if (Array.isArray(result?.timers)) {
+            this._listTimers = { ...this._listTimers, [entityId]: result.timers };
+          }
+        })
+        .catch(() => {});
+    });
+  }
+
+  // ── Optimistic creates ────────────────────────────────────────
+  // The backend can take a while to create a timer (for example a remote
+  // timer-list integration). Show the row as soon as the service is called.
+  _syncServiceEvents() {
+    if (!this._hass?.connection || this._serviceSub) return;
+    this._serviceSub = this._hass.connection
+      .subscribeEvents((event) => this._handleServiceCall(event.data), 'call_service')
+      .catch(() => { this._serviceSub = null; });
+  }
+
+  _handleServiceCall(data) {
+    if (data?.domain !== 'timer_list' || data?.service !== 'create_timer') return;
+    const serviceData = data.service_data || {};
+    const rawIds = serviceData.entity_id ?? serviceData.target?.entity_id;
+    const entityIds = Array.isArray(rawIds) ? rawIds : rawIds ? [rawIds] : [];
+    const seconds = durationToSeconds(serviceData.duration);
+    if (!seconds || !entityIds.length) return;
+
+    new Set(entityIds).forEach((entityId) => {
+      if (!this._hass?.states?.[entityId]?.entity_id) return;
+      this._addPendingCreate(entityId, serviceData.name, seconds);
+    });
+  }
+
+  _addPendingCreate(entityId, name, seconds) {
+    const now = Date.now();
+    const timer = {
+      timer_id: `pending-${now}-${++this._pendingSeq}`,
+      name: typeof name === 'string' && name.trim() ? name.trim() : null,
+      status: 'active',
+      created_duration: seconds,
+      total_duration: seconds,
+      created_at: new Date(now).toISOString(),
+      finishes_at: new Date(now + seconds * 1000).toISOString(),
+      paused_remaining: null,
+      ended_at: null,
+      remaining: seconds,
+      pending: true,
+    };
+    this._pendingCreates.push({
+      entityId,
+      seconds,
+      name: timer.name,
+      timer,
+      at: now,
+    });
+    this._listTimers = {
+      ...this._listTimers,
+      [entityId]: [...(this._listTimers[entityId] || []), timer],
+    };
+  }
+
+  _settlePendingCreate(entityId, timer) {
+    const pending = this._pendingCreates.filter((p) => p.entityId === entityId);
+    const index = pending.findIndex((p) => {
+      const sameName = (p.name || null) === (timer.name || null);
+      const closeDuration = Math.abs(p.seconds - (timer.created_duration || 0)) <= 2;
+      return (sameName && closeDuration) || (closeDuration && pending.length === 1);
+    });
+    if (index < 0) return;
+    const [entry] = pending.splice(index, 1);
+    this._pendingCreates = this._pendingCreates.filter((p) => p !== entry);
+    this._listTimers = {
+      ...this._listTimers,
+      [entityId]: (this._listTimers[entityId] || [])
+        .filter((t) => t.timer_id !== entry.timer.timer_id),
+    };
+  }
+
+  _prunePendingCreates() {
+    if (!this._pendingCreates.length) return;
+    const cutoff = Date.now() - 15000;
+    const expired = this._pendingCreates.filter((p) => p.at < cutoff);
+    if (!expired.length) return;
+    this._pendingCreates = this._pendingCreates.filter((p) => p.at >= cutoff);
+    const listTimers = { ...this._listTimers };
+    expired.forEach((p) => {
+      listTimers[p.entityId] = (listTimers[p.entityId] || [])
+        .filter((t) => t.timer_id !== p.timer.timer_id);
+    });
+    this._listTimers = listTimers;
   }
 
   _listSubscribeFailed(entityId, err) {
@@ -157,7 +281,11 @@ class CountdownTimerCard extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     this._tick = Date.now();
-    this._interval = setInterval(() => { this._tick = Date.now(); }, 1000);
+    this._interval = setInterval(() => {
+      this._tick = Date.now();
+      this._prunePendingCreates();
+    }, 1000);
+    this._syncServiceEvents();
     this._syncListSubscriptions();
   }
 
@@ -167,7 +295,15 @@ class CountdownTimerCard extends LitElement {
     clearTimeout(this._retryHandle);
     this._retryHandle = null;
     this._unsubscribeLists();
+    if (this._serviceSub) {
+      this._serviceSub
+        .then((unsub) => { if (typeof unsub === 'function') unsub(); })
+        .catch(() => {});
+      this._serviceSub = null;
+    }
     this._subscribedLists = null;
+    this._listStateSigs = {};
+    this._pendingCreates = [];
   }
 
   // ── Helpers ───────────────────────────────────────────────────
@@ -419,6 +555,19 @@ class CountdownTimerCard extends LitElement {
     const name = timer.name || formatSeconds(timer.created_duration);
     const color = this._colorFor(name);
 
+    if (timer.pending === true) {
+      return this._renderRow({
+        name,
+        paused: false,
+        finished: false,
+        pending: true,
+        rem,
+        pct,
+        color,
+        actions: nothing,
+      });
+    }
+
     return this._renderRow({
       name,
       paused,
@@ -461,7 +610,7 @@ class CountdownTimerCard extends LitElement {
     });
   }
 
-  _renderRow({ name, paused, finished, rem, pct, color, actions, onAddTime }) {
+  _renderRow({ name, paused, finished, pending, rem, pct, color, actions, onAddTime }) {
     return html`
       <div class="timer-row ${finished ? 'finished' : ''}" style="--tc:${color}">
         <div class="timer-progress" style="width:${pct}%; background:${color}${finished ? '' : '33'}"></div>
@@ -469,6 +618,7 @@ class CountdownTimerCard extends LitElement {
           <div class="timer-info">
             <div class="timer-name">
               ${name}
+              ${pending ? html`<span class="tag">starting…</span>` : nothing}
               ${paused ? html`<span class="tag">paused</span>` : nothing}
             </div>
             <div class="timer-display ${finished ? 'blink' : ''}" style="color:${finished ? color : ''}">${

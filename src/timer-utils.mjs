@@ -11,6 +11,20 @@ export const parseDuration = (value) => {
   return parts.reduce((acc, part) => acc * 60 + part, 0);
 };
 
+// Home Assistant duration selector values: number, "H:MM:SS", or
+// {days, hours, minutes, seconds}.
+export const durationToSeconds = (value) => {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string') return parseDuration(value);
+  if (value && typeof value === 'object') {
+    return (value.days || 0) * 86400
+      + (value.hours || 0) * 3600
+      + (value.minutes || 0) * 60
+      + (value.seconds || 0);
+  }
+  return 0;
+};
+
 // Seconds -> "9:53" or "1:02:05" (rounds up, like the Home Assistant timer row).
 export const formatSeconds = (seconds) => {
   const total = Math.max(0, Math.ceil(seconds));
