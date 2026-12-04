@@ -273,7 +273,7 @@ That's it. The card discovers:
 
 - **Timer helpers** (`timer.*`) — starts, pauses, resumes, and resets them from the card
 - **Timer lists** (`timer_list.*`) — shows every timer in each list, grouped by list, with pause/resume, cancel, and remove controls
-- **New timers** — if a timer list supports creating timers, **+ New Timer** starts one on that list (a list picker appears when you have more than one)
+- **New timers** — tap the **+** button in the card header and pick **+30 sec**, **+1 min**, **+5 min**, **+10 min**, **+15 min**, **+30 min**, or **+1 hr** (a list picker appears when you have more than one timer list)
 
 Everything stays in sync with Home Assistant, so timers started by voice, automations, or another dashboard appear here automatically.
 
@@ -287,7 +287,7 @@ Everything stays in sync with Home Assistant, so timers started by voice, automa
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `title` | string | `Timers` | Card header. Set to `false` to hide |
-| `hide_create` | boolean | `false` | Hide the **+ New Timer** button |
+| `hide_create` | boolean | `false` | Hide the **+** add-timer button |
 
 ---
 

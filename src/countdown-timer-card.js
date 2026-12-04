@@ -17,17 +17,14 @@ const PRESET_COLORS = [
   '#00838F', '#4E342E',
 ];
 
-const PRESET_DURATIONS = [
-  { label: '30s',  seconds: 30 },
-  { label: '1m',   seconds: 60 },
-  { label: '2m',   seconds: 120 },
-  { label: '5m',   seconds: 300 },
-  { label: '10m',  seconds: 600 },
-  { label: '15m',  seconds: 900 },
-  { label: '30m',  seconds: 1800 },
-  { label: '45m',  seconds: 2700 },
-  { label: '1h',   seconds: 3600 },
-  { label: '2h',   seconds: 7200 },
+const QUICK_DURATIONS = [
+  { label: '+30 sec', seconds: 30 },
+  { label: '+1 min',  seconds: 60 },
+  { label: '+5 min',  seconds: 300 },
+  { label: '+10 min', seconds: 600 },
+  { label: '+15 min', seconds: 900 },
+  { label: '+30 min', seconds: 1800 },
+  { label: '+1 hr',   seconds: 3600 },
 ];
 
 const FEATURE = {
@@ -40,7 +37,7 @@ const FEATURE = {
 };
 
 const UNAVAILABLE = ['unavailable', 'unknown'];
-const CARD_VERSION = '2.0.2';
+const CARD_VERSION = '2.0.3';
 
 // ═════════════════════════════════════════════════════════════════
 //  TIMER CARD
@@ -55,9 +52,6 @@ class CountdownTimerCard extends LitElement {
       _tick: { state: true },
       _showForm: { state: true },
       _formName: { state: true },
-      _formH: { state: true },
-      _formM: { state: true },
-      _formS: { state: true },
       _formList: { state: true },
     };
   }
@@ -240,22 +234,7 @@ class CountdownTimerCard extends LitElement {
   // ── Form ──────────────────────────────────────────────────────
   _resetForm() {
     this._formName = '';
-    this._formH = 0;
-    this._formM = 5;
-    this._formS = 0;
     this._formList = '';
-  }
-
-  _totalFormSeconds() {
-    return (parseInt(this._formH) || 0) * 3600
-         + (parseInt(this._formM) || 0) * 60
-         + (parseInt(this._formS) || 0);
-  }
-
-  _applyPreset(sec) {
-    this._formH = Math.floor(sec / 3600);
-    this._formM = Math.floor((sec % 3600) / 60);
-    this._formS = sec % 60;
   }
 
   _openNew() {
@@ -264,9 +243,8 @@ class CountdownTimerCard extends LitElement {
     this._showForm = true;
   }
 
-  _handleSave() {
-    const seconds = this._totalFormSeconds();
-    if (seconds <= 0 || !this._formList) return;
+  _createTimer(seconds) {
+    if (!seconds || !this._formList) return;
     const duration = {
       hours: Math.floor(seconds / 3600),
       minutes: Math.floor((seconds % 3600) / 60),
@@ -293,11 +271,21 @@ class CountdownTimerCard extends LitElement {
     const groups = this._listGroups();
     const lists = this._creatableLists();
     const hasAnything = timers.length > 0 || groups.length > 0;
+    const canCreate = lists.length > 0 && this.config.hide_create !== true;
 
     return html`
       <ha-card>
-        ${this.config.title !== false
-          ? html`<div class="hdr">${this.config.title || 'Timers'}</div>` : ''}
+        ${this.config.title !== false || canCreate ? html`
+          <div class="hdr">
+            ${this.config.title !== false
+              ? html`<span>${this.config.title || 'Timers'}</span>` : html`<span></span>`}
+            ${canCreate ? html`
+              <button class="add-icon" @click=${this._openNew} title="New Timer">
+                <ha-icon icon="mdi:plus"></ha-icon>
+              </button>
+            ` : nothing}
+          </div>
+        ` : nothing}
 
         <div class="list">
           ${timers.map((state) => this._renderTimerEntity(state))}
@@ -318,14 +306,6 @@ class CountdownTimerCard extends LitElement {
             ? html`<div class="empty">No timers or timer lists found in Home Assistant.</div>`
             : nothing}
         </div>
-
-        ${lists.length && this.config.hide_create !== true ? html`
-          <div class="add-wrap">
-            <button class="add-btn" @click=${this._openNew}>
-              <span class="add-plus">＋</span> New Timer
-            </button>
-          </div>
-        ` : nothing}
 
         ${this._showForm ? html`
           <div class="overlay" @click=${this._closeForm}></div>
@@ -441,14 +421,13 @@ class CountdownTimerCard extends LitElement {
   }
 
   _renderForm() {
-    const totalSec = this._totalFormSeconds();
     const lists = this._creatableLists();
 
     return html`
       <div class="fh">
         <button class="ib" @click=${this._closeForm}>✕</button>
         <span class="ftit">New Timer</span>
-        <button class="savlnk" @click=${this._handleSave} ?disabled=${totalSec <= 0}>Start</button>
+        <span></span>
       </div>
 
       <div class="fl">Name <span style="font-weight:400;opacity:.6">(optional)</span></div>
@@ -473,40 +452,13 @@ class CountdownTimerCard extends LitElement {
       ` : nothing}
 
       <div class="fl">Duration</div>
-      <div class="dur-row">
-        <div class="dur-field">
-          <input type="number" class="dur-inp" min="0" max="99" placeholder="0"
-                 .value=${String(this._formH)}
-                 @input=${(e) => { this._formH = parseInt(e.target.value) || 0; }}>
-          <span class="dur-label">h</span>
-        </div>
-        <span class="dur-sep">:</span>
-        <div class="dur-field">
-          <input type="number" class="dur-inp" min="0" max="59" placeholder="0"
-                 .value=${String(this._formM)}
-                 @input=${(e) => { this._formM = parseInt(e.target.value) || 0; }}>
-          <span class="dur-label">m</span>
-        </div>
-        <span class="dur-sep">:</span>
-        <div class="dur-field">
-          <input type="number" class="dur-inp" min="0" max="59" placeholder="0"
-                 .value=${String(this._formS)}
-                 @input=${(e) => { this._formS = parseInt(e.target.value) || 0; }}>
-          <span class="dur-label">s</span>
-        </div>
-      </div>
-
-      <div class="fl">Quick presets</div>
-      <div class="presets">
-        ${PRESET_DURATIONS.map(p => html`
-          <button class="preset-btn ${totalSec === p.seconds ? 'sel' : ''}"
-                  @click=${() => this._applyPreset(p.seconds)}>${p.label}</button>
+      <div class="quick-grid">
+        ${QUICK_DURATIONS.map((preset) => html`
+          <button class="quick-btn" @click=${() => this._createTimer(preset.seconds)}>
+            ${preset.label}
+          </button>
         `)}
       </div>
-
-      <button class="savbtn" @click=${this._handleSave} ?disabled=${totalSec <= 0}>
-        Start Timer
-      </button>
     `;
   }
 
@@ -521,7 +473,19 @@ class CountdownTimerCard extends LitElement {
         --sf: var(--secondary-background-color, #f5f5f5);
       }
       ha-card { overflow: visible; position: relative; min-height: 100%; }
-      .hdr { padding: 16px 16px 8px; font-size: 1.2em; font-weight: 500; color: var(--t1); }
+      .hdr {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 12px 16px 8px; font-size: 1.2em; font-weight: 500; color: var(--t1);
+      }
+      .add-icon {
+        display: flex; align-items: center; justify-content: center;
+        width: 36px; height: 36px; border-radius: 50%;
+        border: none; cursor: pointer; font-family: inherit;
+        background: var(--a); color: #fff;
+        --mdc-icon-size: 22px;
+        transition: opacity .15s;
+      }
+      .add-icon:hover { opacity: .85; }
       .list { padding: 0 16px 8px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
       .empty { padding: 32px; text-align: center; color: var(--t2); font-style: italic; }
       .list-empty { padding: 8px 4px 12px; color: var(--t2); font-style: italic; font-size: .9em; }
@@ -589,19 +553,6 @@ class CountdownTimerCard extends LitElement {
       .tbtn.play:hover { background: rgba(0,0,0,.15); }
       .tbtn.remove:hover { background: #FFEBEE; color: #C62828; }
 
-      /* Add button */
-      .add-wrap { display: flex; justify-content: center; padding: 8px 16px 16px; }
-      .add-btn {
-        display: flex; align-items: center; gap: 6px; width: 100%;
-        justify-content: center;
-        background: transparent; color: var(--a);
-        border: 1px dashed var(--a); border-radius: 12px;
-        padding: 10px 24px; font-size: .9em; font-weight: 500;
-        cursor: pointer; font-family: inherit; transition: background .15s;
-      }
-      .add-btn:hover { background: rgba(25,118,210,.06); }
-      .add-plus { font-size: 1.1em; }
-
       /* Overlay + Dialog */
       .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 1000; }
       .dialog {
@@ -628,12 +579,6 @@ class CountdownTimerCard extends LitElement {
         color: var(--t2);
       }
       .ib:hover { background: rgba(0,0,0,.06); }
-      .savlnk {
-        background: none; border: none; font-size: .95em; font-weight: 600;
-        cursor: pointer; padding: 4px 8px; font-family: inherit;
-        color: var(--a);
-      }
-      .savlnk:disabled { opacity: .3; cursor: default; }
       .fl {
         font-size: .8em; font-weight: 600;
         color: var(--t2); margin: 16px 0 8px; text-transform: capitalize;
@@ -649,46 +594,17 @@ class CountdownTimerCard extends LitElement {
       select.ni { appearance: auto; }
       .ni::placeholder { color: var(--t2); }
 
-      /* Duration inputs */
-      .dur-row {
-        display: flex; align-items: center; gap: 6px;
-        background: var(--sf); border-radius: 12px; padding: 10px 12px;
-        justify-content: center;
+      /* Quick durations */
+      .quick-grid {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
       }
-      .dur-field { display: flex; align-items: baseline; gap: 2px; }
-      .dur-inp {
-        width: 52px; border: none; background: transparent; font-size: 1.4em;
-        font-weight: 600; text-align: center;
-        color: var(--t1); outline: none; font-family: inherit;
-        -moz-appearance: textfield;
-      }
-      .dur-inp::-webkit-outer-spin-button, .dur-inp::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-      .dur-inp::placeholder { color: var(--t2); }
-      .dur-label { font-size: .8em; font-weight: 600; color: var(--t2); }
-      .dur-sep { font-size: 1.4em; font-weight: 600; color: var(--t2); }
-
-      /* Presets */
-      .presets { display: flex; flex-wrap: wrap; gap: 6px; }
-      .preset-btn {
-        padding: 6px 14px; border-radius: 20px;
+      .quick-btn {
+        padding: 14px 12px; border-radius: 12px;
         border: 1px solid var(--sf); background: var(--sf);
-        font-size: .85em; font-weight: 500; cursor: pointer;
+        font-size: 1em; font-weight: 600; cursor: pointer;
         color: var(--t1); font-family: inherit; transition: .15s;
       }
-      .preset-btn:hover { border-color: var(--a); color: var(--a); }
-      .preset-btn.sel {
-        background: var(--a); color: #fff; border-color: var(--a);
-      }
-
-      /* Save */
-      .savbtn {
-        display: block; width: 100%; margin-top: 20px; padding: 12px;
-        border: none; background: var(--a); color: #fff;
-        border-radius: 12px; font-size: .9em; font-weight: 600;
-        cursor: pointer; font-family: inherit;
-      }
-      .savbtn:hover { opacity: .88; }
-      .savbtn:disabled { opacity: .3; cursor: default; }
+      .quick-btn:hover { border-color: var(--a); color: var(--a); }
     `;
   }
 
@@ -731,7 +647,7 @@ class CountdownTimerCardEditor extends LitElement {
         <label class="chk">
           <input type="checkbox" .checked=${this._config.hide_create === true}
                  @change=${(e) => { this._config = { ...this._config, hide_create: e.target.checked }; this._fire(); }}>
-          Hide the "New Timer" button
+          Hide the add (+) button
         </label>
         <p class="note">The card automatically shows every timer and timer list entity in Home Assistant. Add timers from the card when a timer list is available.</p>
       </div>
