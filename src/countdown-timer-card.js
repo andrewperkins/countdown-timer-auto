@@ -40,7 +40,7 @@ const FEATURE = {
 };
 
 const UNAVAILABLE = ['unavailable', 'unknown'];
-const CARD_VERSION = '2.0.1';
+const CARD_VERSION = '2.0.2';
 
 // ═════════════════════════════════════════════════════════════════
 //  TIMER CARD
@@ -178,9 +178,9 @@ class CountdownTimerCard extends LitElement {
   // ── Helpers ───────────────────────────────────────────────────
   _now() { return this._tick || Date.now(); }
 
-  _colorFor(id) {
+  _colorFor(text) {
     let hash = 0;
-    for (const ch of id) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
+    for (const ch of text || '') hash = (hash * 31 + ch.charCodeAt(0)) | 0;
     return PRESET_COLORS[Math.abs(hash) % PRESET_COLORS.length];
   }
 
@@ -341,13 +341,14 @@ class CountdownTimerCard extends LitElement {
     const rem = timerEntityRemaining(state, this._now());
     const duration = parseDuration(state.attributes?.duration);
     const pct = duration > 0 ? Math.max(0, Math.min(100, (rem / duration) * 100)) : 0;
-    const color = this._colorFor(state.entity_id);
+    const name = this._stateName(state);
+    const color = this._colorFor(name);
     const paused = state.state === 'paused';
     const active = state.state === 'active';
     const canStart = active || paused || duration > 0;
 
     return this._renderRow({
-      name: this._stateName(state),
+      name,
       paused,
       finished: false,
       rem,
@@ -379,18 +380,19 @@ class CountdownTimerCard extends LitElement {
     const pct = total > 0 ? Math.max(0, Math.min(100, (rem / total) * 100)) : 0;
     const finished = timer.status === 'finished';
     const paused = timer.status === 'paused';
-    const active = timer.status === 'active';
     const canPause = this._supports(listState, FEATURE.PAUSE);
     const canCancel = this._supports(listState, FEATURE.CANCEL);
     const canRemove = this._supports(listState, FEATURE.REMOVE);
+    const name = timer.name || formatSeconds(timer.created_duration);
+    const color = this._colorFor(name);
 
     return this._renderRow({
-      name: timer.name || formatSeconds(timer.created_duration),
+      name,
       paused,
       finished,
       rem,
       pct,
-      color: this._colorFor(listState.entity_id),
+      color,
       actions: html`
         ${finished
           ? (canRemove ? html`
@@ -402,7 +404,7 @@ class CountdownTimerCard extends LitElement {
           : html`
               ${canPause ? html`
                 <button class="tbtn ${paused ? 'play' : 'pause'}" title=${paused ? 'Resume' : 'Pause'}
-                        style=${paused ? `color:${this._colorFor(listState.entity_id)}` : ''}
+                        style=${paused ? `color:${color}` : ''}
                         @click=${() => this._callList(paused ? 'unpause_timer' : 'pause_timer', listState.entity_id, timer.timer_id)}>
                   <ha-icon icon=${paused ? 'mdi:play' : 'mdi:pause'}></ha-icon>
                 </button>
