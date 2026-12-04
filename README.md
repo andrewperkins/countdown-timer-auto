@@ -2,7 +2,9 @@
 
 [![Available in HACS](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://hacs.xyz/)
 
-A clean, native-looking countdown card for Home Assistant. Track birthdays, holidays, vacations, and any important dates right on your dashboard. Now also includes a **Timer Card** for quick countdown timers and **Waze Travel Time** integration.
+A clean, native-looking countdown card for Home Assistant. Track birthdays, holidays, vacations, and any important dates right on your dashboard. Now also includes a **Timer Card** that auto-discovers all your timers and timer lists, plus a **Waze Travel Time** integration.
+
+> Fork of [semichcsc-byte/ha-countdown-card](https://github.com/semichcsc-byte/ha-countdown-card), with a timer card that automatically finds every `timer.*` and `timer_list.*` entity in Home Assistant.
 
 ![Countdown Card](screenshot-countdown.png)
 
@@ -35,39 +37,25 @@ This is **not** a direct copy. The codebase is written entirely from scratch for
 - **Show/hide date** — toggle the date line under event names
 - **Customizable** — hide labels, hide add button, custom date format
 - **Format persistence** — your chosen display format is remembered across reloads
-- **Timer card included** — set quick countdown timers (30s to 2h or custom) with play/pause/reset
+- **Timer card included** — automatically shows every Home Assistant timer and timer list, with live countdowns and controls
 - **Waze travel time** — show live travel time, distance, and route on any event row
 - **Lightweight** — single JS file, no external dependencies
 
 <!-- ha-marketplace:exclude-start -->
 ## Installation
 
-### Home Assistant Marketplace (2026.11 or newer)
+### HACS
 
-[![Open Countdown Card & Timer in the Home Assistant Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=semichcsc-byte&repository=ha-countdown-card&category=plugin)
-
-1. Open the repository with the button above, or search for **Countdown Card** in the Marketplace.
-2. Install it and reload the Home Assistant page.
-3. Go to any dashboard → Edit → **+ Add Card** → search for **Countdown Card** or **Countdown Timer Card**.
-4. For Countdown Card, use **+ New Countdown** to start adding events.
-
-The Marketplace uses the same default catalog as HACS. Existing HACS installations
-migrate automatically; do not install a second copy. Both cards are bundled in
-`countdown-card.js`, which is registered automatically as a JavaScript module.
-For YAML-managed resources, use the URL shown in the install dialog:
-`/local/community/ha-countdown-card/countdown-card.js`.
-
-### HACS (Home Assistant 2026.10 and earlier)
-
-[Open this repository in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=semichcsc-byte&repository=ha-countdown-card&category=plugin).
+[Open this repository in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=andrewperkins&repository=countdown-timer-auto&category=plugin).
 
 1. Open **HACS**
-2. Search for **Countdown Card** and download it
-3. Reload the Home Assistant page
-4. Go to any dashboard → Edit → **+ Add Card** → search for **Countdown Card** or **Countdown Timer Card**
-5. For Countdown Card, use the **+ New Countdown** button to start adding events
+2. Add `https://github.com/andrewperkins/countdown-timer-auto` as a custom repository (category: **Dashboard**)
+3. Search for **Countdown Card & Timer** and download it
+4. Reload the Home Assistant page
+5. Go to any dashboard → Edit → **+ Add Card** → search for **Countdown Card** or **Countdown Timer Card**
+6. For Countdown Card, use the **+ New Countdown** button to start adding events
 
-This repository is included in the default HACS catalog, so there is no need to add a custom repository. A Home Assistant restart is not required.
+A Home Assistant restart is not required.
 
 ### Manual
 
@@ -270,7 +258,7 @@ Tap the number on the right side of any event to cycle through display formats:
 
 ## Timer Card
 
-The package also includes a **Countdown Timer Card** — a quick-start timer you can use alongside or instead of the countdown card. No extra installation needed.
+The package also includes a **Countdown Timer Card** that automatically finds and shows every timer in Home Assistant — no configuration and no separate timer list to maintain. No extra installation needed.
 
 ### Usage
 
@@ -279,33 +267,37 @@ type: custom:countdown-timer-card
 title: Timers
 ```
 
-That's it! Add timers directly from the card UI:
+That's it. The card discovers:
 
-- **Tap "+ New Timer"** to create a timer
-- **Choose a duration** — manual input (h:m:s) or quick presets (30s, 1m, 2m, 5m, 10m, 15m, 30m, 45m, 1h, 2h)
-- **Pick a color** for each timer
-- **Play / Pause / Reset** controls on each timer
-- **Progress bar** drains in real-time as the timer counts down
+- **Timer helpers** (`timer.*`) — starts, pauses, resumes, and resets them from the card
+- **Timer lists** (`timer_list.*`) — shows every timer in each list, grouped by list, with pause/resume, cancel, and remove controls
+- **New timers** — if a timer list supports creating timers, **+ New Timer** starts one on that list (a list picker appears when you have more than one)
+
+Everything stays in sync with Home Assistant, so timers started by voice, automations, or another dashboard appear here automatically.
+
+- **Live countdown** with a progress bar that drains in real time
 - **"Done!" blink** animation when a timer finishes
-- **Persists across reloads** — timers are saved to localStorage
-- **Tap name/time** to edit or delete a timer
+- **Idle timer helpers** are shown with their configured duration
+- **Entity availability is respected** — unavailable timers are hidden automatically
 
 ### Timer card options
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `title` | string | `Timers` | Card header. Set to `false` to hide |
+| `hide_create` | boolean | `false` | Hide the **+ New Timer** button |
 
 ---
 
 ## Development
 
 ```bash
-git clone https://github.com/semichcsc-byte/ha-countdown-card.git
-cd ha-countdown-card
+git clone https://github.com/andrewperkins/countdown-timer-auto.git
+cd countdown-timer-auto
 npm install
 npm run build       # build once
 npm run watch       # rebuild on changes
+npm test            # run the timer helper tests
 ```
 
 The compiled card will be at `dist/countdown-card.js` (includes both countdown and timer cards).

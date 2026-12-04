@@ -1,4 +1,13 @@
 import { LitElement, html, css, nothing } from 'lit';
+import {
+  parseDuration,
+  formatSeconds,
+  timerEntityRemaining,
+  timerListRemaining,
+  timerListVisible,
+  sortTimerListTimers,
+  applyTimerListMessage,
+} from './timer-utils.mjs';
 
 // ─────────────────────────────────────────────────────────────────
 // Constants
@@ -21,6 +30,17 @@ const PRESET_DURATIONS = [
   { label: '2h',   seconds: 7200 },
 ];
 
+const FEATURE = {
+  CREATE: 1,
+  PAUSE: 2,
+  CANCEL: 4,
+  ADD_TIME: 8,
+  REMOVE: 16,
+  FINISH: 32,
+};
+
+const UNAVAILABLE = ['unavailable', 'unknown'];
+
 // ═════════════════════════════════════════════════════════════════
 //  TIMER CARD
 // ═════════════════════════════════════════════════════════════════
@@ -29,23 +49,23 @@ class CountdownTimerCard extends LitElement {
   static get properties() {
     return {
       config: {},
-      _timers: { state: true },
+      _listTimers: { state: true },
       _tick: { state: true },
       _showForm: { state: true },
-      _editIdx: { state: true },
       _formName: { state: true },
       _formH: { state: true },
       _formM: { state: true },
       _formS: { state: true },
-      _formColor: { state: true },
+      _formList: { state: true },
     };
   }
 
   constructor() {
     super();
-    this._timers = this._loadTimers();
+    this._listTimers = {};
+    this._subscriptions = [];
+    this._subscribedLists = null;
     this._showForm = false;
-    this._editIdx = -1;
     this._resetForm();
   }
 
@@ -61,31 +81,124 @@ class CountdownTimerCard extends LitElement {
     this.config = { ...config };
   }
 
-  set hass(h) { this._hass = h; }
-
-  // ── Persistence (localStorage) ────────────────────────────────
-  _storageKey() { return 'countdown-timer-card-timers'; }
-
-  _loadTimers() {
-    try { return JSON.parse(localStorage.getItem('countdown-timer-card-timers') || '[]'); }
-    catch { return []; }
+  set hass(h) {
+    this._hass = h;
+    this._syncListSubscriptions();
   }
 
-  _saveTimers() {
-    try { localStorage.setItem('countdown-timer-card-timers', JSON.stringify(this._timers)); }
-    catch { /* ignore */ }
+  // ── Timer list subscriptions ──────────────────────────────────
+  // timer_list timers are not entity attributes, so each list is subscribed
+  // to over the websocket. The subscription set is refreshed as entities come
+  // and go.
+  _syncListSubscriptions() {
+    if (!this._hass?.connection) return;
+    const states = this._hass.states || {};
+    const ids = Object.keys(states)
+      .filter((id) => id.startsWith('timer_list.') && !UNAVAILABLE.includes(states[id].state))
+      .sort();
+    const key = ids.join('|');
+    if (key === this._subscribedLists) return;
+    this._subscribedLists = key;
+
+    this._unsubscribeLists();
+    this._listTimers = {};
+    ids.forEach((entityId) => {
+      const sub = this._hass.connection
+        .subscribeMessage(
+          (message) => {
+            this._listTimers = {
+              ...this._listTimers,
+              [entityId]: applyTimerListMessage(this._listTimers[entityId] || [], message),
+            };
+          },
+          { type: 'timer_list/item/subscribe', entity_id: entityId }
+        )
+        .catch(() => {});
+      this._subscriptions.push(sub);
+    });
+  }
+
+  _unsubscribeLists() {
+    this._subscriptions.forEach((sub) =>
+      sub.then((unsub) => { if (typeof unsub === 'function') unsub(); }).catch(() => {})
+    );
+    this._subscriptions = [];
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────
   connectedCallback() {
     super.connectedCallback();
     this._tick = Date.now();
-    this._interval = setInterval(() => { this._tick = Date.now(); }, 250);
+    this._interval = setInterval(() => { this._tick = Date.now(); }, 1000);
+    this._syncListSubscriptions();
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
     clearInterval(this._interval);
+    this._unsubscribeLists();
+    this._subscribedLists = null;
+  }
+
+  // ── Helpers ───────────────────────────────────────────────────
+  _now() { return this._tick || Date.now(); }
+
+  _colorFor(id) {
+    let hash = 0;
+    for (const ch of id) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
+    return PRESET_COLORS[Math.abs(hash) % PRESET_COLORS.length];
+  }
+
+  _supports(state, feature) {
+    return ((state.attributes?.supported_features || 0) & feature) === feature;
+  }
+
+  _stateName(state) {
+    return state.attributes?.friendly_name || state.entity_id;
+  }
+
+  _timerEntities() {
+    const states = this._hass?.states || {};
+    return Object.keys(states)
+      .filter((id) => id.startsWith('timer.') && !UNAVAILABLE.includes(states[id].state))
+      .sort((a, b) => this._stateName(states[a]).localeCompare(this._stateName(states[b])))
+      .map((id) => states[id]);
+  }
+
+  _creatableLists() {
+    const states = this._hass?.states || {};
+    return Object.keys(states)
+      .filter((id) => id.startsWith('timer_list.') && !UNAVAILABLE.includes(states[id].state)
+        && this._supports(states[id], FEATURE.CREATE))
+      .sort((a, b) => this._stateName(states[a]).localeCompare(this._stateName(states[b])))
+      .map((id) => states[id]);
+  }
+
+  _listGroups() {
+    const states = this._hass?.states || {};
+    const now = this._now();
+    return Object.keys(states)
+      .filter((id) => id.startsWith('timer_list.') && !UNAVAILABLE.includes(states[id].state))
+      .sort((a, b) => this._stateName(states[a]).localeCompare(this._stateName(states[b])))
+      .map((id) => ({
+        state: states[id],
+        timers: sortTimerListTimers(
+          (this._listTimers[id] || []).filter((t) => timerListVisible(t, now)),
+          now
+        ),
+      }));
+  }
+
+  _callTimer(service, entityId) {
+    this._hass
+      .callService('timer', service, {}, { entity_id: entityId })
+      .catch((err) => console.error('timer card:', err));
+  }
+
+  _callList(service, entityId, timerId) {
+    this._hass
+      .callService('timer_list', service, { timer_id: timerId }, { entity_id: entityId })
+      .catch((err) => console.error('timer card:', err));
   }
 
   // ── Form ──────────────────────────────────────────────────────
@@ -94,7 +207,7 @@ class CountdownTimerCard extends LitElement {
     this._formH = 0;
     this._formM = 5;
     this._formS = 0;
-    this._formColor = PRESET_COLORS[4]; // blue default
+    this._formList = '';
   }
 
   _totalFormSeconds() {
@@ -111,161 +224,39 @@ class CountdownTimerCard extends LitElement {
 
   _openNew() {
     this._resetForm();
-    this._editIdx = -1;
-    this._showForm = true;
-  }
-
-  _openEdit(idx) {
-    const t = this._timers[idx];
-    if (!t) return;
-    this._formName = t.name;
-    this._formH = Math.floor(t.duration / 3600);
-    this._formM = Math.floor((t.duration % 3600) / 60);
-    this._formS = t.duration % 60;
-    this._formColor = t.color || PRESET_COLORS[4];
-    this._editIdx = idx;
+    this._formList = this._creatableLists()[0]?.entity_id || '';
     this._showForm = true;
   }
 
   _handleSave() {
-    const dur = this._totalFormSeconds();
-    if (dur <= 0) return;
-    const timer = {
-      name: this._formName.trim() || this._formatDuration(dur),
-      duration: dur,
-      color: this._formColor,
-      remaining: dur,
-      status: 'stopped', // stopped | running | paused | finished
-      startedAt: null,
-      pausedRemaining: null,
+    const seconds = this._totalFormSeconds();
+    if (seconds <= 0 || !this._formList) return;
+    const duration = {
+      hours: Math.floor(seconds / 3600),
+      minutes: Math.floor((seconds % 3600) / 60),
+      seconds: seconds % 60,
     };
-    const timers = [...this._timers];
-    if (this._editIdx >= 0) {
-      // preserve running state if only name/color changed, reset if duration changed
-      const old = timers[this._editIdx];
-      if (old.duration === dur) {
-        timer.remaining = old.remaining;
-        timer.status = old.status;
-        timer.startedAt = old.startedAt;
-        timer.pausedRemaining = old.pausedRemaining;
-      }
-      timers[this._editIdx] = timer;
-    } else {
-      timers.push(timer);
-    }
-    this._timers = timers;
-    this._saveTimers();
-    this._showForm = false;
-  }
-
-  _handleDelete() {
-    if (this._editIdx < 0) return;
-    const timers = [...this._timers];
-    timers.splice(this._editIdx, 1);
-    this._timers = timers;
-    this._saveTimers();
+    this._hass
+      .callService(
+        'timer_list',
+        'create_timer',
+        { duration, name: this._formName.trim() || undefined },
+        { entity_id: this._formList }
+      )
+      .catch((err) => console.error('timer card:', err));
     this._showForm = false;
   }
 
   _closeForm() { this._showForm = false; }
 
-  // ── Timer actions ─────────────────────────────────────────────
-  _start(idx) {
-    const timers = [...this._timers];
-    const t = { ...timers[idx] };
-    const rem = t.status === 'paused' && t.pausedRemaining != null ? t.pausedRemaining : t.duration;
-    t.startedAt = Date.now();
-    t.remaining = rem;
-    t.pausedRemaining = null;
-    t.status = 'running';
-    timers[idx] = t;
-    this._timers = timers;
-    this._saveTimers();
-  }
-
-  _pause(idx) {
-    const timers = [...this._timers];
-    const t = { ...timers[idx] };
-    const elapsed = (Date.now() - t.startedAt) / 1000;
-    t.pausedRemaining = Math.max(0, t.remaining - elapsed);
-    t.status = 'paused';
-    t.startedAt = null;
-    timers[idx] = t;
-    this._timers = timers;
-    this._saveTimers();
-  }
-
-  _reset(idx) {
-    const timers = [...this._timers];
-    const t = { ...timers[idx] };
-    t.status = 'stopped';
-    t.remaining = t.duration;
-    t.startedAt = null;
-    t.pausedRemaining = null;
-    timers[idx] = t;
-    this._timers = timers;
-    this._saveTimers();
-  }
-
-  _remove(idx) {
-    const timers = [...this._timers];
-    timers.splice(idx, 1);
-    this._timers = timers;
-    this._saveTimers();
-  }
-
-  // ── Helpers ───────────────────────────────────────────────────
-  _getRemainingSeconds(t) {
-    if (t.status === 'stopped') return t.duration;
-    if (t.status === 'paused') return Math.max(0, t.pausedRemaining || 0);
-    if (t.status === 'finished') return 0;
-    // running
-    const elapsed = (Date.now() - t.startedAt) / 1000;
-    const rem = t.remaining - elapsed;
-    if (rem <= 0) {
-      // Mark finished (will be committed on next save)
-      return 0;
-    }
-    return rem;
-  }
-
-  _formatDuration(sec) {
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    const s = Math.floor(sec % 60);
-    if (h > 0) return `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
-    return `${m}:${String(s).padStart(2,'0')}`;
-  }
-
-  _progressPct(t) {
-    const rem = this._getRemainingSeconds(t);
-    if (t.duration <= 0) return 0;
-    return Math.max(0, Math.min(100, (rem / t.duration) * 100));
-  }
-
-  // Check if any running timers just finished, and update them
-  _checkFinished() {
-    let changed = false;
-    const timers = this._timers.map(t => {
-      if (t.status === 'running') {
-        const elapsed = (Date.now() - t.startedAt) / 1000;
-        if (t.remaining - elapsed <= 0) {
-          changed = true;
-          return { ...t, status: 'finished', remaining: 0, startedAt: null, pausedRemaining: null };
-        }
-      }
-      return t;
-    });
-    if (changed) {
-      this._timers = timers;
-      this._saveTimers();
-    }
-  }
-
   // ── Render ────────────────────────────────────────────────────
   render() {
     if (!this.config) return html``;
-    this._checkFinished();
+
+    const timers = this._timerEntities();
+    const groups = this._listGroups();
+    const lists = this._creatableLists();
+    const hasAnything = timers.length > 0 || groups.length > 0;
 
     return html`
       <ha-card>
@@ -273,16 +264,30 @@ class CountdownTimerCard extends LitElement {
           ? html`<div class="hdr">${this.config.title || 'Timers'}</div>` : ''}
 
         <div class="list">
-          ${this._timers.length === 0
-            ? html`<div class="empty">No timers yet — tap + to add one!</div>`
-            : this._timers.map((t, i) => this._renderTimer(t, i))}
+          ${timers.map((state) => this._renderTimerEntity(state))}
+
+          ${groups.map((group) => html`
+            <div class="group">
+              <ha-icon icon="mdi:timer-multiple-outline"></ha-icon>
+              <span>${this._stateName(group.state)}</span>
+            </div>
+            ${group.timers.length
+              ? group.timers.map((timer) => this._renderListTimer(group.state, timer))
+              : html`<div class="list-empty">No active timers</div>`}
+          `)}
+
+          ${!hasAnything
+            ? html`<div class="empty">No timers or timer lists found in Home Assistant.</div>`
+            : nothing}
         </div>
 
-        <div class="add-wrap">
-          <button class="add-btn" @click=${this._openNew}>
-            <span class="add-plus">＋</span> New Timer
-          </button>
-        </div>
+        ${lists.length && this.config.hide_create !== true ? html`
+          <div class="add-wrap">
+            <button class="add-btn" @click=${this._openNew}>
+              <span class="add-plus">＋</span> New Timer
+            </button>
+          </div>
+        ` : nothing}
 
         ${this._showForm ? html`
           <div class="overlay" @click=${this._closeForm}></div>
@@ -294,67 +299,116 @@ class CountdownTimerCard extends LitElement {
     `;
   }
 
-  _renderTimer(t, idx) {
-    const rem = this._getRemainingSeconds(t);
-    const pct = this._progressPct(t);
-    const c = t.color || PRESET_COLORS[4];
-    const isFinished = t.status === 'finished';
-    const isRunning = t.status === 'running';
-    const isPaused = t.status === 'paused';
-    const isStopped = t.status === 'stopped';
+  _renderTimerEntity(state) {
+    const rem = timerEntityRemaining(state, this._now());
+    const duration = parseDuration(state.attributes?.duration);
+    const pct = duration > 0 ? Math.max(0, Math.min(100, (rem / duration) * 100)) : 0;
+    const color = this._colorFor(state.entity_id);
+    const paused = state.state === 'paused';
+    const active = state.state === 'active';
+    const canStart = active || paused || duration > 0;
 
-    return html`
-      <div class="timer-row ${isFinished ? 'finished' : ''}" style="--tc:${c}">
-        <div class="timer-progress" style="width:${pct}%; background:${c}${isFinished ? '' : '33'}"></div>
-        <div class="timer-content">
-          <div class="timer-info" @click=${() => this._openEdit(idx)}>
-            <div class="timer-name">${t.name}</div>
-            <div class="timer-display ${isFinished ? 'blink' : ''}" style="color:${isFinished ? c : ''}">${
-              isFinished ? 'Done!' : this._formatDuration(rem)
-            }</div>
-          </div>
-          <div class="timer-actions">
-            ${isFinished ? html`
-              <button class="tbtn reset" @click=${() => this._reset(idx)} title="Reset">
-                <ha-icon icon="mdi:restart"></ha-icon>
-              </button>
-              <button class="tbtn remove" @click=${() => this._remove(idx)} title="Remove">
+    return this._renderRow({
+      name: this._stateName(state),
+      paused,
+      finished: false,
+      rem,
+      pct,
+      color,
+      actions: html`
+        ${active ? html`
+          <button class="tbtn pause" @click=${() => this._callTimer('pause', state.entity_id)} title="Pause">
+            <ha-icon icon="mdi:pause"></ha-icon>
+          </button>
+        ` : html`
+          <button class="tbtn play" ?disabled=${!canStart}
+                  @click=${() => this._callTimer('start', state.entity_id)}
+                  title=${paused ? 'Resume' : 'Start'} style="color:${color}">
+            <ha-icon icon="mdi:play"></ha-icon>
+          </button>
+        `}
+        <button class="tbtn reset" @click=${() => this._callTimer('cancel', state.entity_id)} title="Reset">
+          <ha-icon icon="mdi:restart"></ha-icon>
+        </button>
+      `,
+    });
+  }
+
+  _renderListTimer(listState, timer) {
+    const now = this._now();
+    const rem = timerListRemaining(timer, now);
+    const total = timer.total_duration || timer.created_duration || 0;
+    const pct = total > 0 ? Math.max(0, Math.min(100, (rem / total) * 100)) : 0;
+    const finished = timer.status === 'finished';
+    const paused = timer.status === 'paused';
+    const active = timer.status === 'active';
+    const canPause = this._supports(listState, FEATURE.PAUSE);
+    const canCancel = this._supports(listState, FEATURE.CANCEL);
+    const canRemove = this._supports(listState, FEATURE.REMOVE);
+
+    return this._renderRow({
+      name: timer.name || formatSeconds(timer.created_duration),
+      paused,
+      finished,
+      rem,
+      pct,
+      color: this._colorFor(listState.entity_id),
+      actions: html`
+        ${finished
+          ? (canRemove ? html`
+              <button class="tbtn remove" title="Remove"
+                      @click=${() => this._callList('remove_timer', listState.entity_id, timer.timer_id)}>
                 <ha-icon icon="mdi:close"></ha-icon>
               </button>
-            ` : isRunning ? html`
-              <button class="tbtn pause" @click=${() => this._pause(idx)} title="Pause">
-                <ha-icon icon="mdi:pause"></ha-icon>
-              </button>
-              <button class="tbtn reset" @click=${() => this._reset(idx)} title="Reset">
-                <ha-icon icon="mdi:restart"></ha-icon>
-              </button>
-            ` : isPaused ? html`
-              <button class="tbtn play" @click=${() => this._start(idx)} title="Resume" style="color:${c}">
-                <ha-icon icon="mdi:play"></ha-icon>
-              </button>
-              <button class="tbtn reset" @click=${() => this._reset(idx)} title="Reset">
-                <ha-icon icon="mdi:restart"></ha-icon>
-              </button>
-            ` : html`
-              <button class="tbtn play" @click=${() => this._start(idx)} title="Start" style="color:${c}">
-                <ha-icon icon="mdi:play"></ha-icon>
-              </button>
+            ` : nothing)
+          : html`
+              ${canPause ? html`
+                <button class="tbtn ${paused ? 'play' : 'pause'}" title=${paused ? 'Resume' : 'Pause'}
+                        style=${paused ? `color:${this._colorFor(listState.entity_id)}` : ''}
+                        @click=${() => this._callList(paused ? 'unpause_timer' : 'pause_timer', listState.entity_id, timer.timer_id)}>
+                  <ha-icon icon=${paused ? 'mdi:play' : 'mdi:pause'}></ha-icon>
+                </button>
+              ` : nothing}
+              ${canCancel ? html`
+                <button class="tbtn reset" title="Cancel"
+                        @click=${() => this._callList('cancel_timer', listState.entity_id, timer.timer_id)}>
+                  <ha-icon icon="mdi:close"></ha-icon>
+                </button>
+              ` : nothing}
             `}
+      `,
+    });
+  }
+
+  _renderRow({ name, paused, finished, rem, pct, color, actions }) {
+    return html`
+      <div class="timer-row ${finished ? 'finished' : ''}" style="--tc:${color}">
+        <div class="timer-progress" style="width:${pct}%; background:${color}${finished ? '' : '33'}"></div>
+        <div class="timer-content">
+          <div class="timer-info">
+            <div class="timer-name">
+              ${name}
+              ${paused ? html`<span class="tag">paused</span>` : nothing}
+            </div>
+            <div class="timer-display ${finished ? 'blink' : ''}" style="color:${finished ? color : ''}">${
+              finished ? 'Done!' : formatSeconds(rem)
+            }</div>
           </div>
+          <div class="timer-actions">${actions}</div>
         </div>
       </div>
     `;
   }
 
   _renderForm() {
-    const isEdit = this._editIdx >= 0;
     const totalSec = this._totalFormSeconds();
+    const lists = this._creatableLists();
 
     return html`
       <div class="fh">
         <button class="ib" @click=${this._closeForm}>✕</button>
-        <span class="ftit">${isEdit ? 'Edit Timer' : 'New Timer'}</span>
-        <button class="savlnk" @click=${() => this._handleSave()} ?disabled=${totalSec <= 0}>Save</button>
+        <span class="ftit">New Timer</span>
+        <button class="savlnk" @click=${this._handleSave} ?disabled=${totalSec <= 0}>Start</button>
       </div>
 
       <div class="fl">Name <span style="font-weight:400;opacity:.6">(optional)</span></div>
@@ -363,6 +417,20 @@ class CountdownTimerCard extends LitElement {
                .value=${this._formName}
                @input=${(e) => { this._formName = e.target.value; }}>
       </div>
+
+      ${lists.length > 1 ? html`
+        <div class="fl">Timer list</div>
+        <div class="inp-row">
+          <select class="ni" .value=${this._formList}
+                  @change=${(e) => { this._formList = e.target.value; }}>
+            ${lists.map((state) => html`
+              <option value=${state.entity_id} ?selected=${state.entity_id === this._formList}>
+                ${this._stateName(state)}
+              </option>
+            `)}
+          </select>
+        </div>
+      ` : nothing}
 
       <div class="fl">Duration</div>
       <div class="dur-row">
@@ -396,22 +464,9 @@ class CountdownTimerCard extends LitElement {
         `)}
       </div>
 
-      <div class="fl">Color</div>
-      <div class="colr">
-        ${PRESET_COLORS.map(c => html`
-          <button class="cdot ${c === this._formColor ? 'sel' : ''}"
-                  style="background:${c}"
-                  @click=${() => { this._formColor = c; }}></button>
-        `)}
-      </div>
-
-      <button class="savbtn" @click=${() => this._handleSave()} ?disabled=${totalSec <= 0}>
-        ${isEdit ? 'Save Timer' : 'Add Timer'}
+      <button class="savbtn" @click=${this._handleSave} ?disabled=${totalSec <= 0}>
+        Start Timer
       </button>
-
-      ${isEdit ? html`
-        <button class="delbtn" @click=${() => this._handleDelete()}>Delete this timer</button>
-      ` : nothing}
     `;
   }
 
@@ -429,6 +484,15 @@ class CountdownTimerCard extends LitElement {
       .hdr { padding: 16px 16px 8px; font-size: 1.2em; font-weight: 500; color: var(--t1); }
       .list { padding: 0 16px 8px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
       .empty { padding: 32px; text-align: center; color: var(--t2); font-style: italic; }
+      .list-empty { padding: 8px 4px 12px; color: var(--t2); font-style: italic; font-size: .9em; }
+
+      /* Timer list group heading */
+      .group {
+        display: flex; align-items: center; gap: 6px;
+        margin-top: 8px; font-size: .82em; font-weight: 600;
+        color: var(--t2); text-transform: uppercase; letter-spacing: .04em;
+      }
+      .group ha-icon { --mdc-icon-size: 16px; }
 
       /* Timer rows */
       .timer-row {
@@ -452,10 +516,14 @@ class CountdownTimerCard extends LitElement {
         position: relative; z-index: 1;
         display: flex; align-items: center; padding: 12px 14px; gap: 12px;
       }
-      .timer-info { flex: 1; min-width: 0; cursor: pointer; }
+      .timer-info { flex: 1; min-width: 0; }
       .timer-name {
         font-weight: 500; font-size: .95em; color: var(--t1);
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .tag {
+        margin-left: 6px; font-size: .72em; font-weight: 500;
+        color: var(--t2); text-transform: lowercase;
       }
       .timer-display {
         font-size: 1.6em; font-weight: 700; font-variant-numeric: tabular-nums;
@@ -475,6 +543,7 @@ class CountdownTimerCard extends LitElement {
         --mdc-icon-size: 20px;
       }
       .tbtn:hover { background: rgba(0,0,0,.12); }
+      .tbtn:disabled { opacity: .35; cursor: default; }
       .tbtn.play { background: rgba(0,0,0,.08); }
       .tbtn.play:hover { background: rgba(0,0,0,.15); }
       .tbtn.remove:hover { background: #FFEBEE; color: #C62828; }
@@ -536,6 +605,7 @@ class CountdownTimerCard extends LitElement {
         flex: 1; border: none; background: transparent; font-size: 1em;
         color: var(--t1); outline: none; font-family: inherit;
       }
+      select.ni { appearance: auto; }
       .ni::placeholder { color: var(--t2); }
 
       /* Duration inputs */
@@ -569,16 +639,7 @@ class CountdownTimerCard extends LitElement {
         background: var(--a); color: #fff; border-color: var(--a);
       }
 
-      /* Colors */
-      .colr { display: flex; gap: 10px; flex-wrap: wrap; }
-      .cdot {
-        width: 36px; height: 36px; border-radius: 50%;
-        border: 3px solid transparent; cursor: pointer; transition: transform .15s;
-      }
-      .cdot:hover { transform: scale(1.12); }
-      .cdot.sel { border-color: var(--t1); transform: scale(1.12); }
-
-      /* Save / Delete */
+      /* Save */
       .savbtn {
         display: block; width: 100%; margin-top: 20px; padding: 12px;
         border: none; background: var(--a); color: #fff;
@@ -587,18 +648,14 @@ class CountdownTimerCard extends LitElement {
       }
       .savbtn:hover { opacity: .88; }
       .savbtn:disabled { opacity: .3; cursor: default; }
-      .delbtn {
-        display: block; width: 100%; margin-top: 12px; padding: 12px;
-        border: none; background: #FFEBEE; color: #C62828;
-        border-radius: 12px; font-size: .9em; font-weight: 600;
-        cursor: pointer; font-family: inherit;
-      }
-      .delbtn:hover { background: #FFCDD2; }
     `;
   }
 
   getCardSize() {
-    return Math.ceil((this._timers?.length || 0) * 1.2) + 2;
+    const states = this._hass?.states || {};
+    const count = (prefix) => Object.keys(states)
+      .filter((id) => id.startsWith(prefix) && !UNAVAILABLE.includes(states[id].state)).length;
+    return 2 + count('timer.') + count('timer_list.');
   }
 }
 
@@ -630,7 +687,12 @@ class CountdownTimerCardEditor extends LitElement {
           <input type="text" .value=${this._config.title || 'Timers'}
                  @input=${(e) => { this._config = { ...this._config, title: e.target.value || 'Timers' }; this._fire(); }}>
         </div>
-        <p class="note">Timers are managed directly on the card. Add, start, pause, and remove timers from the card UI.</p>
+        <label class="chk">
+          <input type="checkbox" .checked=${this._config.hide_create === true}
+                 @change=${(e) => { this._config = { ...this._config, hide_create: e.target.checked }; this._fire(); }}>
+          Hide the "New Timer" button
+        </label>
+        <p class="note">The card automatically shows every timer and timer list entity in Home Assistant. Add timers from the card when a timer list is available.</p>
       </div>
     `;
   }
@@ -640,7 +702,6 @@ class CountdownTimerCardEditor extends LitElement {
       :host {
         display: block;
         --a: var(--primary-color, #1976D2);
-        --bg: var(--card-background-color, #fff);
         --t1: var(--primary-text-color, #333);
         --t2: var(--secondary-text-color, #888);
         --sf: var(--secondary-background-color, #f5f5f5);
@@ -653,6 +714,10 @@ class CountdownTimerCardEditor extends LitElement {
         width: 100%; padding: 8px 12px; border: 1px solid var(--brd);
         border-radius: 8px; font-size: .95em; background: var(--sf);
         color: var(--t1); font-family: inherit; box-sizing: border-box;
+      }
+      .chk {
+        display: flex; align-items: center; gap: 8px;
+        font-size: .9em; color: var(--t1); margin: 4px 0 12px;
       }
       .note { font-size: .85em; color: var(--t2); margin-top: 12px; font-style: italic; }
     `;
@@ -670,6 +735,6 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: 'countdown-timer-card',
   name: 'Countdown Timer Card',
-  description: 'Set quick countdown timers — 15 seconds, 5 minutes, or any custom duration',
+  description: 'Automatically shows every timer and timer list in Home Assistant',
   preview: true,
 });

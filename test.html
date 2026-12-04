@@ -91,18 +91,54 @@
       });
     });
 
-    // Always seed demo timers for test page
-    localStorage.setItem('countdown-timer-card-timers', JSON.stringify([
-      { name: 'Laundry', duration: 2700, remaining: 2700, color: '#1565C0', status: 'stopped', startedAt: null, pausedRemaining: null },
-      { name: 'Pizza in oven', duration: 900, remaining: 900, color: '#C62828', status: 'stopped', startedAt: null, pausedRemaining: null },
-      { name: 'Quick break', duration: 300, remaining: 300, color: '#2E7D32', status: 'stopped', startedAt: null, pausedRemaining: null },
-      { name: 'Pomodoro', duration: 1500, remaining: 1500, color: '#EF6C00', status: 'stopped', startedAt: null, pausedRemaining: null },
-    ]));
+    const now = Date.now();
+    const iso = (ms) => new Date(now + ms).toISOString();
+    const states = {
+      'timer.laundry': {
+        entity_id: 'timer.laundry', state: 'idle',
+        attributes: { friendly_name: 'Laundry', duration: '0:45:00', remaining: '0:45:00' },
+      },
+      'timer.pizza': {
+        entity_id: 'timer.pizza', state: 'active',
+        attributes: { friendly_name: 'Pizza in oven', duration: '0:15:00', remaining: '0:08:00', finishes_at: iso(8 * 60_000) },
+      },
+      'timer.quick_break': {
+        entity_id: 'timer.quick_break', state: 'paused',
+        attributes: { friendly_name: 'Quick break', duration: '0:05:00', remaining: '0:02:30' },
+      },
+      'timer_list.kitchen': {
+        entity_id: 'timer_list.kitchen', state: '2',
+        attributes: { friendly_name: 'Kitchen timers', supported_features: 63 },
+      },
+      'timer_list.bedroom': {
+        entity_id: 'timer_list.bedroom', state: '0',
+        attributes: { friendly_name: 'Bedroom timers', supported_features: 63 },
+      },
+    };
+    const listTimers = {
+      'timer_list.kitchen': [
+        { timer_id: '1', name: 'Pasta', status: 'active', created_duration: 600, total_duration: 600, finishes_at: iso(6 * 60_000), paused_remaining: null, ended_at: null, remaining: 360 },
+        { timer_id: '2', name: null, status: 'paused', created_duration: 300, total_duration: 300, finishes_at: null, paused_remaining: 90, ended_at: null, remaining: 90 },
+      ],
+      'timer_list.bedroom': [],
+    };
 
     import('./dist/countdown-timer-card.js').then(() => {
-      document.getElementById('timer-card').setConfig({
-        title: 'Timers',
-      });
+      const card = document.getElementById('timer-card');
+      card.setConfig({ title: 'Timers' });
+      card.hass = {
+        states,
+        connection: {
+          subscribeMessage(cb, msg) {
+            setTimeout(() => cb({ type: 'timers', timers: listTimers[msg.entity_id] || [] }), 0);
+            return Promise.resolve(() => {});
+          },
+        },
+        callService(domain, service, data, target) {
+          console.log('callService', domain, service, data, target);
+          return Promise.resolve();
+        },
+      };
     });
   </script>
 </body>
