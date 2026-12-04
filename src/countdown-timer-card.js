@@ -40,6 +40,7 @@ const FEATURE = {
 };
 
 const UNAVAILABLE = ['unavailable', 'unknown'];
+const CARD_VERSION = '2.0.1';
 
 // ═════════════════════════════════════════════════════════════════
 //  TIMER CARD
@@ -50,6 +51,7 @@ class CountdownTimerCard extends LitElement {
     return {
       config: {},
       _listTimers: { state: true },
+      _listErrors: { state: true },
       _tick: { state: true },
       _showForm: { state: true },
       _formName: { state: true },
@@ -63,8 +65,10 @@ class CountdownTimerCard extends LitElement {
   constructor() {
     super();
     this._listTimers = {};
+    this._listErrors = {};
     this._subscriptions = [];
     this._subscribedLists = null;
+    this._retryHandle = null;
     this._showForm = false;
     this._resetForm();
   }
@@ -102,6 +106,7 @@ class CountdownTimerCard extends LitElement {
 
     this._unsubscribeLists();
     this._listTimers = {};
+    this._listErrors = {};
     ids.forEach((entityId) => {
       const sub = this._hass.connection
         .subscribeMessage(
@@ -113,9 +118,37 @@ class CountdownTimerCard extends LitElement {
           },
           { type: 'timer_list/item/subscribe', entity_id: entityId }
         )
-        .catch(() => {});
+        .then((unsub) => {
+          this._clearListError(entityId);
+          return unsub;
+        })
+        .catch((err) => {
+          this._listSubscribeFailed(entityId, err);
+          return undefined;
+        });
       this._subscriptions.push(sub);
     });
+  }
+
+  _listSubscribeFailed(entityId, err) {
+    console.warn(`timer card: could not load timers from ${entityId}`, err);
+    this._listErrors = { ...this._listErrors, [entityId]: true };
+    // The entity can exist in states before the integration is ready to
+    // serve its timer list. Retry instead of staying empty forever.
+    if (!this._retryHandle) {
+      this._retryHandle = setTimeout(() => {
+        this._retryHandle = null;
+        this._subscribedLists = null;
+        this._syncListSubscriptions();
+      }, 5000);
+    }
+  }
+
+  _clearListError(entityId) {
+    if (!this._listErrors[entityId]) return;
+    const errors = { ...this._listErrors };
+    delete errors[entityId];
+    this._listErrors = errors;
   }
 
   _unsubscribeLists() {
@@ -136,6 +169,8 @@ class CountdownTimerCard extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     clearInterval(this._interval);
+    clearTimeout(this._retryHandle);
+    this._retryHandle = null;
     this._unsubscribeLists();
     this._subscribedLists = null;
   }
@@ -182,6 +217,7 @@ class CountdownTimerCard extends LitElement {
       .sort((a, b) => this._stateName(states[a]).localeCompare(this._stateName(states[b])))
       .map((id) => ({
         state: states[id],
+        error: this._listErrors[id] === true,
         timers: sortTimerListTimers(
           (this._listTimers[id] || []).filter((t) => timerListVisible(t, now)),
           now
@@ -273,7 +309,9 @@ class CountdownTimerCard extends LitElement {
             </div>
             ${group.timers.length
               ? group.timers.map((timer) => this._renderListTimer(group.state, timer))
-              : html`<div class="list-empty">No active timers</div>`}
+              : group.error
+                ? html`<div class="list-empty error">Could not load timers — retrying…</div>`
+                : html`<div class="list-empty">No active timers</div>`}
           `)}
 
           ${!hasAnything
@@ -485,6 +523,7 @@ class CountdownTimerCard extends LitElement {
       .list { padding: 0 16px 8px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
       .empty { padding: 32px; text-align: center; color: var(--t2); font-style: italic; }
       .list-empty { padding: 8px 4px 12px; color: var(--t2); font-style: italic; font-size: .9em; }
+      .list-empty.error { color: var(--error-color, #C62828); }
 
       /* Timer list group heading */
       .group {
@@ -728,13 +767,25 @@ class CountdownTimerCardEditor extends LitElement {
 // ═════════════════════════════════════════════════════════════════
 //  Register
 // ═════════════════════════════════════════════════════════════════
-customElements.define('countdown-timer-card', CountdownTimerCard);
-customElements.define('countdown-timer-card-editor', CountdownTimerCardEditor);
+if (!customElements.get('countdown-timer-card')) {
+  customElements.define('countdown-timer-card', CountdownTimerCard);
+  customElements.define('countdown-timer-card-editor', CountdownTimerCardEditor);
+} else {
+  console.warn(
+    'Countdown Timer Card: another copy of countdown-timer-card is already registered. ' +
+    'Remove the duplicate Lovelace resource (for example the old ha-countdown-card repository) ' +
+    'so this version can load.'
+  );
+}
 
 window.customCards = window.customCards || [];
-window.customCards.push({
-  type: 'countdown-timer-card',
-  name: 'Countdown Timer Card',
-  description: 'Automatically shows every timer and timer list in Home Assistant',
-  preview: true,
-});
+if (!window.customCards.some((card) => card.type === 'countdown-timer-card')) {
+  window.customCards.push({
+    type: 'countdown-timer-card',
+    name: 'Countdown Timer Card',
+    description: 'Automatically shows every timer and timer list in Home Assistant',
+    preview: true,
+  });
+}
+
+console.info(`Countdown Timer Card ${CARD_VERSION} loaded`);

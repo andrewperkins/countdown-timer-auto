@@ -57,6 +57,8 @@ This is **not** a direct copy. The codebase is written entirely from scratch for
 
 A Home Assistant restart is not required.
 
+> **Upgrading from `ha-countdown-card`?** Uninstall the old repository (or remove its Lovelace resource) before installing this fork. Both provide the same `countdown-card` and `countdown-timer-card` element names; if both are loaded, the old card wins and the timer card will not auto-discover timers.
+
 ### Manual
 
 1. Download `countdown-card.js` from the [latest release](../../releases/latest)

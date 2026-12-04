@@ -1451,13 +1451,22 @@ class CountdownCardEditor extends FormMixin(LitElement) {
 // ═════════════════════════════════════════════════════════════════
 //  Register
 // ═════════════════════════════════════════════════════════════════
-customElements.define('countdown-card', CountdownCard);
-customElements.define('countdown-card-editor', CountdownCardEditor);
+if (!customElements.get('countdown-card')) {
+  customElements.define('countdown-card', CountdownCard);
+  customElements.define('countdown-card-editor', CountdownCardEditor);
+} else {
+  console.warn(
+    'Countdown Card: another copy of countdown-card is already registered. ' +
+    'Remove the duplicate Lovelace resource so this version can load.'
+  );
+}
 
 window.customCards = window.customCards || [];
-window.customCards.push({
-  type: 'countdown-card',
-  name: 'Countdown Card',
-  description: 'Track important events and dates with beautiful countdown timers',
-  preview: true,
-});
+if (!window.customCards.some((card) => card.type === 'countdown-card')) {
+  window.customCards.push({
+    type: 'countdown-card',
+    name: 'Countdown Card',
+    description: 'Track important events and dates with beautiful countdown timers',
+    preview: true,
+  });
+}
